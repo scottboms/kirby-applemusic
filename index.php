@@ -26,7 +26,7 @@ use Scottboms\AppleMusic\AppleMusicField;
 
 $version = Kirby::version() ?? '0.0.0';
 if (
-    version_compare($version, '6.0.0-beta.1', '<') ||
+    version_compare($version, '6.0.0', '<') ||
     version_compare($version, '7.0.0', '>=')
 ) {
     throw new Exception('Apple Music requires Kirby 6');
@@ -35,7 +35,7 @@ if (
 Kirby::plugin('scottboms/applemusic',
 info: [
 	'homepage' => 'https://github.com/scottboms/kirby-applemusic',
-	'version'  => '6.0.0',
+	'version'  => '6.0.1',
 	'license'  => 'MIT',
 	'authors'  => [[ 'name' => 'Scott Boms' ]],
 ],

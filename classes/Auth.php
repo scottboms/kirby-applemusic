@@ -232,7 +232,7 @@ class Auth
 
 		// cache a bit shorter than 'exp' to avoid edge cases/clock skew
 		$buffer   = min(120, (int)round($ttl * 0.10)); // 10% or up to 120s
-		$cacheTtl = max(1, $ttl - $buffer);
+		$cacheTtl = max(1, (int)floor(($ttl - $buffer) / 60));
 		$cache->set($cacheKey, $jwt, $cacheTtl);
 		return $jwt;
 	}

@@ -451,7 +451,6 @@ class MusicKit
 		$mut = Auth::readAnyToken();
 		if (!$mut) {
 			$payload = ['items' => [], 'error' => 'Missing shared Music-User-Token (site)'];
-			if ($cacheTtl > 0) $cache->set($cacheKey, $payload, $cacheTtl);
 			return static::toContentPayload($payload);
 		}
 
@@ -465,7 +464,6 @@ class MusicKit
 
 		if (!is_array($json) || !isset($json['data'])) {
 			$payload = ['items' => [], 'error' => 'Apple Music API error'];
-			if ($cacheTtl > 0) $cache->set($cacheKey, $payload, $cacheTtl);
 			return static::toContentPayload($payload);
 		}
 
