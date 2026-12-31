@@ -162,6 +162,7 @@ export default {
 		hasToken: Boolean,
 		storefront: String,
 		songsLimit: { type: Number, default: 15 },
+		cacheTtl: { type: Number, default: 2 },
 	},
 
 	data() {
@@ -171,6 +172,9 @@ export default {
 			msg: this.hasToken ? 'Token saved.' : 'Not connected yet.',
 			items: [],
 			loading: false,
+			recentTimer: null,
+			recentRequest: null,
+			lastRecentAttempt: 0,
 			error: null,
 			limit: this.songsLimit,
 			offset: 0,
@@ -196,7 +200,14 @@ export default {
 		}
 	},
 
+	beforeUnmount() {
+		document.removeEventListener('visibilitychange', this.scheduleRecent);
+		this.stopRecent();
+	},
+
 	watch: {
+		cacheTtl: 'scheduleRecent',
+
 		hasToken(newValue) {
 			this.connected = newValue;
 		},
@@ -206,6 +217,7 @@ export default {
 				this.fetchStorefront();
 				this.fetchRecent();
 			} else {
+				this.stopRecent();
 				this.items = [];
 				this.error = null;
 				this.loading = false;
@@ -289,7 +301,7 @@ export default {
 		collectionItems() {
 			return (this.items || []).map((item) => {
 				const appleMusicUrl = this.trackUrl(item); // external apple music url if present
-				const isInline = typeof item.id === 'string' && item.id.startsWith('i.');
+				const songId = item.catalogId || item.id;
 
 				const base = {
 					id: item.id,
@@ -303,8 +315,7 @@ export default {
 					},
 					icon: 'music',
 					title: this.trackSubtitle(item),
-					// only add the panel link if it's not an inline ("i.") id
-					...(isInline ? {} : { link: 'applemusic/song/' + item.id })
+					...(songId ? { link: 'applemusic/song/' + encodeURIComponent(songId) } : {})
 				};
 
 				// only add options if appleMusicUrl is present
@@ -349,6 +360,8 @@ export default {
 	},
 
 	mounted() {
+		document.addEventListener('visibilitychange', this.scheduleRecent);
+
 		// preload sdk + dev token + configure
 		(async () => {
 			try {
@@ -720,10 +733,29 @@ export default {
 			}
 		},
 
-		// fetch recently played tracks
+		stopRecent() {
+			clearTimeout(this.recentTimer);
+			this.recentRequest?.abort();
+			this.recentRequest = null;
+		},
+
+		scheduleRecent() {
+			clearTimeout(this.recentTimer);
+			if (!this.connected || this.cacheTtl <= 0 || document.hidden || this.recentRequest) return;
+
+			const delay = this.lastRecentAttempt + this.cacheTtl * 60000 - Date.now();
+			this.recentTimer = setTimeout(() => {
+				if (!document.hidden) this.fetchRecent({ background: true });
+			}, Math.max(0, delay));
+		},
+
 		async fetchRecent(params = {}) {
-			this.loading = true;
-			this.error = null;
+			if (!this.connected) return;
+			this.stopRecent();
+			const request = new AbortController();
+			this.recentRequest = request;
+			this.loading = !params.background;
+			if (this.loading) this.error = null;
 			const query = {
 				limit:  params.limit  ?? this.limit,
 				offset: params.offset ?? this.offset,
@@ -737,16 +769,32 @@ export default {
 					language: query.language
 				}).toString();
 
-				const res = await fetch(`/applemusic/recent?${qs}`, { credentials: 'same-origin' });
+				const res = await fetch(`/applemusic/recent?${qs}`, {
+					credentials: 'same-origin',
+					signal: request.signal,
+					cache: 'no-store'
+				});
 				const json = await res.json();
-				this.items = Array.isArray(json?.data) ? json.data : [];
+				if (request.signal.aborted) return;
+				if (!res.ok || !Array.isArray(json?.data)) {
+					throw new Error(json?.error || 'Failed to load recently played tracks');
+				}
+				this.error = null;
+				this.items = json.data;
 
 				this.limit  = query.limit;
 				this.offset = query.offset;
 			} catch (e) {
-				this.error = e?.message || "Failed to load recently played tracks";
+				if (!request.signal.aborted && (!params.background || !this.items.length)) {
+					this.error = e?.message || "Failed to load recently played tracks";
+				}
 			} finally {
-				this.loading = false;
+				if (!request.signal.aborted) {
+					this.loading = false;
+					this.recentRequest = null;
+					this.lastRecentAttempt = Date.now();
+					this.scheduleRecent();
+				}
 			}
 		},
 

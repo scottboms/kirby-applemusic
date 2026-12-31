@@ -13,6 +13,11 @@ use Kirby\Http\Remote;
 
 class MusicKit
 {
+	private const RECENT_FILTERS = [
+		'types' => 'songs,library-songs',
+		'include' => 'catalog',
+	];
+
 	private const CACHE_NAMESPACE = 'scottboms.applemusic';
 	private const CACHE_KEY_PREFIX = 'applemusic:';
 
@@ -114,14 +119,14 @@ class MusicKit
 		$devToken = Auth::mintDevToken($opts);
 
 		// build query
-		$query = [
+		$query = self::RECENT_FILTERS + [
 			'limit'  => (string)($params['limit']   ?? 15),
 			'offset' => (string)($params['offset']  ?? 0),
 		];
 
 		if (!empty($params['language'])) $query['l'] = $params['language']; // e.g. "en-us"
 
-		// tracks endpoint returns only songs, not playlists or stations
+		// Request catalog metadata alongside library songs.
 		$res = Remote::get('https://api.music.apple.com/v1/me/recent/played/tracks', [
 			'headers' => [
 				'Authorization'    => 'Bearer ' . $devToken,
@@ -167,6 +172,28 @@ class MusicKit
 	}
 
 
+	// Preserve library metadata and identity while resolving public catalog links.
+	private static function resolveTrack(array $track): array
+	{
+		if (($track['type'] ?? '') !== 'library-songs' && !str_starts_with($track['id'] ?? '', 'i.')) {
+			return $track;
+		}
+
+		$catalog = $track['relationships']['catalog']['data'][0] ?? [];
+		$attributes = $track['attributes'] ?? [];
+		$public = $catalog['attributes'] ?? [];
+		$id = (string)($catalog['id'] ?? $attributes['playParams']['catalogId'] ?? '');
+		$track['catalogId'] = ctype_digit($id) ? $id : null;
+		$attributes['url'] = $public['url'] ?? ($track['catalogId'] ? 'https://music.apple.com/song/' . $id : null);
+		if (empty($attributes['artwork']['url']) && isset($public['artwork'])) {
+			$attributes['artwork'] = $public['artwork'];
+		}
+		$track['attributes'] = $attributes + $public;
+		unset($track['relationships']['catalog']);
+		return $track;
+	}
+
+
 	/**
 	 * get recently played tracks
 	 * keeps existing recentlyPlayedTracks() logic
@@ -180,6 +207,7 @@ class MusicKit
 
 		$data = $result['data'] ?? [];
 		$data = array_map(function ($i) {
+			$i = self::resolveTrack($i);
 			$a = $i['attributes'] ?? [];
 			if (!empty($a['artwork']['url']) && !empty($i['id'])) {
 				$local = static::localCoverFromApple('song', (string)$i['id'], (string)$a['artwork']['url'], 240, 240);
@@ -189,10 +217,6 @@ class MusicKit
 					// optional: also provide a flat field
 					$i['image'] = $local;
 				}
-			}
-			// clear external url for internal ids
-			if (isset($i['id']) && is_string($i['id']) && str_starts_with($i['id'], 'i.')) {
-				$i['attributes']['url'] = null;
 			}
 			return $i;
 		}, $data);
@@ -205,6 +229,20 @@ class MusicKit
 	{
 		$opts = static::opts();
 		$dev  = Auth::devToken($opts);
+
+		if (str_starts_with($songId, 'i.')) {
+			$user = kirby()->user();
+			if (!$user || !($token = Auth::readToken($user->id()))) {
+				return Response::json(['error' => 'Apple Music authorization required'], 401);
+			}
+			$response = static::appleGet(
+				'/v1/me/library/songs/' . rawurlencode($songId) . '?include=catalog&l=' . rawurlencode($language),
+				$dev, $token
+			);
+			if ($response->code() >= 400) return $response;
+			$body = json_decode($response->body(), true);
+			return self::songResponse($body['data'][0] ?? null);
+		}
 
 		// option > user's storefront (if available) > 'us'
 		$storefront = option('scottboms.applemusic.storefront');
@@ -244,8 +282,13 @@ class MusicKit
 			], $code ?: 500);
 		}
 
-		// normalization for component view
-		$it = $body['data'][0] ?? null;
+		return self::songResponse($body['data'][0] ?? null);
+	}
+
+	private static function songResponse(?array $track): Response
+	{
+		if (!$track) return Response::json(['error' => 'Song not found'], 404);
+		$it = self::resolveTrack($track);
 		$a  = $it['attributes'] ?? [];
 		$img = null;
 
@@ -270,11 +313,6 @@ class MusicKit
 		$id = $it['id'] ?? null;
 		$url = $a['url'] ?? null;
 
-		// if the id starts with "i.", clear the url
-		if (is_string($id) && str_starts_with($id, 'i.')) {
-			$url = null;
-		}
-
 		return Response::json([
 			'id'           => $id,
 			'name'         => $a['name'] ?? '',
@@ -287,7 +325,7 @@ class MusicKit
 			'url'          => $url,
 			'previewUrl'   => $a['previews'][0]['url'] ?? null,
 			'duration'     => $duration,
-			'image'        => $img,
+			'image'        => $img ?? static::missingArtworkUrl(),
 			//'raw'        => $body, // optional: full response payload
 		], 200);
 	}
@@ -434,13 +472,14 @@ class MusicKit
 	public static function recentForFrontend(
 		int $limit = 12,
 		string $language = 'en-US',
-		int $cacheTtl = 120,
+		?int $cacheTtl = null,
 		bool $asContent = true,
 		int $thumbW = 240,
 		int $thumbH = 240): array
 	{
-		$cache     = kirby()->cache('scottboms.applemusic');
-		$cacheKey  = 'am:recent:site:' . md5(json_encode([$limit, $language, $thumbW, $thumbH]));
+		$cacheTtl ??= (int)option('scottboms.applemusic.cacheTtl', 2);
+		$cache     = static::cache();
+		$cacheKey  = 'am:recent:site:' . md5(json_encode([self::RECENT_FILTERS, $limit, $language, $thumbW, $thumbH, $cacheTtl]));
 
 		// try cache (always arrays)
 		if ($cacheTtl > 0 && ($cached = $cache->get($cacheKey))) {
@@ -458,7 +497,7 @@ class MusicKit
 		$opts = static::opts();
 		$dev  = Auth::devToken($opts);
 
-		$path = '/v1/me/recent/played/tracks?limit=' . (int)$limit . '&l=' . rawurlencode($language);
+		$path = '/v1/me/recent/played/tracks?' . http_build_query(self::RECENT_FILTERS + ['limit' => $limit, 'l' => $language]);
 		$res  = static::appleGet($path, $dev, $mut);
 		$json = json_decode($res->body() ?? 'null', true);
 
@@ -469,6 +508,7 @@ class MusicKit
 
 		// normalize items to cache-friendly arrays
 		$items = array_map(function ($i) use ($thumbW, $thumbH) {
+			$i = self::resolveTrack($i);
 			$a   = $i['attributes'] ?? [];
 			$template = (string)($a['artwork']['url'] ?? '');
 			$id       = (string)($i['id'] ?? '');
@@ -480,14 +520,9 @@ class MusicKit
 			}
 
 			// lazy prefer-local (no download) + fallback chain
-			$thumb = static::artworkUrlPreferLocal('song', $id, $template, $thumbW, $thumbH)
+			$thumb = $img ?? static::artworkUrlPreferLocal('song', $id, $template, $thumbW, $thumbH)
 				?? static::missingArtworkUrl()
 				?? null;
-
-			$url = $a['url'] ?? null;
-			if ($id !== '' && str_starts_with($id, 'i.')) {
-				$url = null; // internal ids shouldn't link out
-			}
 
 			return [
 				'id'          => $i['id'] ?? null,
@@ -496,7 +531,7 @@ class MusicKit
 				'album'       => $a['albumName'] ?? '',
 				'duration'    => Utils::format_mmss($a['durationInMillis'] ?? null),
 				'releaseDate' => $a['releaseDate'] ?? null, // ISO 8601 (use ->toDate() in templates)
-				'url'         => $url,
+				'url'         => $a['url'] ?? null,
 				'image'       => $img,			// eager local (may be null on first run)
 				'thumb'       => $thumb,    // always-resolved display image with graceful fallbacks
 				'artwork'     => $template, // e.g. ".../{w}x{h}bb.jpg"

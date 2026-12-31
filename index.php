@@ -35,7 +35,7 @@ if (
 Kirby::plugin('scottboms/applemusic',
 info: [
 	'homepage' => 'https://github.com/scottboms/kirby-applemusic',
-	'version'  => '6.0.1',
+	'version'  => '6.1.0',
 	'license'  => 'MIT',
 	'authors'  => [[ 'name' => 'Scott Boms' ]],
 ],
@@ -48,7 +48,8 @@ extends: [
 		'storefront' => 'auto',
 		'songsLimit' => 10,
 		'songsToShow' => 6,
-		'cacheTtl' => 120, // 2 mins to cache recent tracks response
+		'cache' => true,
+		'cacheTtl' => 2, // Minutes to cache recent tracks, 0 disables track caching
 		'tokenTtl' => 3600, // 1 hr
 		'tokenCacheTtlMinutes' => 43200, // 30 days (24 * 60 * 30)
 		'allowedOrigins' => [
@@ -95,6 +96,7 @@ extends: [
 								'hasToken'   => Auth::readToken(kirby()->user()?->id()) ? true : false,
 								'storefront' => option('scottboms.applemusic.storefront', 'auto'),
 								'songsLimit' => option('scottboms.applemusic.songsLimit', 15),
+								'cacheTtl'   => (int)option('scottboms.applemusic.cacheTtl', 2),
 								'status'     => $status['status'],
 								'missing'    => $status['missing'],
 								'errors'     => $status['errors'],

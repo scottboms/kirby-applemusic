@@ -74,6 +74,7 @@ return [
 
 | Property             | Default | Req?  | Description                                             |
 |----------------------|---------|-------|---------------------------------------------------------|
+| cacheTtl             | `2`     | No    | Minutes to cache recent tracks. Set to `0` to bypass this cache. |
 | tokenTtl             | `3600`  | No    | Length of time token persists in seconds (6 min)        |
 | tokenCacheTtlMinutes | `43200` | No    | Length of time for tokenCache to persist (30 days)      |
 | songsLimit           | `15`    | No    | The number of songs to show in the Panel Area           |
@@ -85,6 +86,7 @@ return [
 return [
   // applemusic plugin config
   'scottboms.applemusic' => [
+    'cacheTtl' => 2,
     'tokenTtl' => 4800,
     'songsLimit' => 10,
     'songsToShow' => 6
@@ -94,16 +96,20 @@ return [
 
 **Cache Settings:**
 
-Turn on file caching for the plugin using:
+The plugin uses Kirby's file cache by default. The recently played snippet fetches new tracks on the first request after expiry. Changing `cacheTtl` takes effect on the next render.
+
+The Panel's Recently Played view also refreshes every `cacheTtl` minutes while connected and visible. It keeps the current page and catches up when you return to the tab. Set `cacheTtl` to `0` for manual refresh only.
+
+If you enable Kirby's page cache, exclude pages that show recent tracks so Kirby runs the snippet on each request. Replace `plugin-testing` with your page ID.
 
 ```php
 return [
-	cache => [
-		'scottboms.applemusic' => [
-			'type' => 'file',
+	'cache' => [
+		'pages' => [
+			'ignore' => ['plugin-testing'],
 		]
 	],
-]
+];
 ```
 
 

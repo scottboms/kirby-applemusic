@@ -6,7 +6,6 @@ $limit = (int)($limit ?? option('scottboms.applemusic.songsToShow', 6));
 $result = MusicKit::recentForFrontend(
 	limit: $limit,
 	language: 'en-US',
-	cacheTtl: 120,
 	asContent: true,
 	thumbW: 240,
 	thumbH: 240
